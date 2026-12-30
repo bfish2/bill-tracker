@@ -6,7 +6,7 @@
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-title" content="Bills">
   <title>Household Bills</title>
-  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/style.css?v=2">
 </head>
 <body>
   <div class="app-shell">
@@ -125,10 +125,17 @@
           <select id="billSource"></select>
         </div>
 
-        <label class="checkbox-field" for="billTriggeredByBill">
-          <input type="checkbox" id="billTriggeredByBill">
-          <span>Triggered by bill arriving</span>
-        </label>
+        <div class="trigger-row">
+          <label class="checkbox-field" for="billTriggeredByBill">
+            <input type="checkbox" id="billTriggeredByBill">
+            <span>Triggered by bill arriving</span>
+          </label>
+          <select id="billDelivery" class="delivery-select" aria-label="Bill delivery method">
+            <option value="">Delivery…</option>
+            <option value="paper_mail">Paper mail</option>
+            <option value="email">Email</option>
+          </select>
+        </div>
 
         <div class="field">
           <label for="billNotes">Notes <span class="optional">(optional)</span></label>
@@ -175,6 +182,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
-  <script src="/static/app.js"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>

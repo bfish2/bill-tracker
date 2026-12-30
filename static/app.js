@@ -13,6 +13,10 @@
     semi_annual: "Semi-Annual",
     annual: "Annual",
   };
+  const DELIVERY_LABELS = {
+    paper_mail: "Paper mail",
+    email: "Email",
+  };
 
   const state = {
     bills: [],
@@ -56,6 +60,7 @@
     startMonthHint: document.getElementById("startMonthHint"),
     billSource: document.getElementById("billSource"),
     billTriggeredByBill: document.getElementById("billTriggeredByBill"),
+    billDelivery: document.getElementById("billDelivery"),
     billNotes: document.getElementById("billNotes"),
     deleteBillBtn: document.getElementById("deleteBillBtn"),
     sourcesModalBackdrop: document.getElementById("sourcesModalBackdrop"),
@@ -257,11 +262,19 @@
       if (state.sourceId !== "all" && bill.source_id !== state.sourceId) return false;
       if (q) {
         const triggeredText = bill.triggered_by_bill ? "triggered by bill arriving" : "";
-        const hay = `${bill.name} ${bill.source_name || ""} ${bill.notes || ""} ${FREQ_LABELS[bill.frequency]} ${triggeredText}`.toLowerCase();
+        const deliveryText = DELIVERY_LABELS[bill.bill_delivery] || "";
+        const hay = `${bill.name} ${bill.source_name || ""} ${bill.notes || ""} ${FREQ_LABELS[bill.frequency]} ${triggeredText} ${deliveryText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
     });
+  }
+
+  function formatTriggerBadge(bill) {
+    const parts = [];
+    if (bill.triggered_by_bill) parts.push("Triggered by bill arriving");
+    if (DELIVERY_LABELS[bill.bill_delivery]) parts.push(DELIVERY_LABELS[bill.bill_delivery]);
+    return parts.join(" · ");
   }
 
   function renderBills() {
@@ -301,6 +314,7 @@
         const color = bill.source_color || "#64748b";
         const sourceLabel = bill.source_name || "No source";
         const badgeStyle = `color:${escapeHtml(color)};background:${hexToRgba(color, 0.11)};border-color:${hexToRgba(color, 0.24)};`;
+        const triggerLabel = formatTriggerBadge(bill);
         return `
           <button type="button" class="bill-card" data-bill-id="${bill.id}">
             <div class="day-badge">
@@ -310,7 +324,7 @@
             <div class="bill-main">
               <div class="bill-title-row">
                 <span class="bill-name">${escapeHtml(bill.name)}</span>
-                ${bill.triggered_by_bill ? `<span class="this-month-pill">Triggered by bill arriving</span>` : ""}
+                ${triggerLabel ? `<span class="this-month-pill">${escapeHtml(triggerLabel)}</span>` : ""}
               </div>
               <div class="bill-schedule">${escapeHtml(formatSchedule(bill))}</div>
               ${bill.notes ? `<div class="bill-notes">${escapeHtml(bill.notes)}</div>` : ""}
@@ -362,6 +376,7 @@
       el.billStartMonth.value = String(bill.start_month || 1);
       populateSourceSelect(bill.source_id);
       el.billTriggeredByBill.checked = Boolean(bill.triggered_by_bill);
+      el.billDelivery.value = bill.bill_delivery || "";
       el.billNotes.value = bill.notes || "";
       el.deleteBillBtn.hidden = false;
     } else {
@@ -373,6 +388,7 @@
       el.billStartMonth.value = String(state.currentMonth);
       populateSourceSelect(state.sources[0]?.id ?? "");
       el.billTriggeredByBill.checked = false;
+      el.billDelivery.value = "";
       el.billNotes.value = "";
       el.deleteBillBtn.hidden = true;
     }
@@ -525,6 +541,7 @@
         start_month: Number(el.billStartMonth.value || 1),
         source_id: el.billSource.value ? Number(el.billSource.value) : null,
         triggered_by_bill: el.billTriggeredByBill.checked,
+        bill_delivery: el.billDelivery.value,
         notes: el.billNotes.value.trim(),
       };
       try {

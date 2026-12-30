@@ -647,6 +647,32 @@ body {
   flex-shrink: 0;
 }
 
+.trigger-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 10px;
+  align-items: stretch;
+}
+
+.trigger-row .delivery-select {
+  width: auto;
+  min-width: 132px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 0.9rem;
+  padding: 9px 11px;
+  outline: none;
+  cursor: pointer;
+}
+
+.trigger-row .delivery-select:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+
 .form-error {
   background: var(--danger-bg);
   color: var(--danger);

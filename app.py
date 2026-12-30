@@ -10,6 +10,7 @@ DATA_DIR = os.environ.get("DATA_DIR", os.path.join(BASE_DIR, "data"))
 DB_PATH = os.path.join(DATA_DIR, "bills.db")
 
 VALID_FREQUENCIES = ("monthly", "quarterly", "semi_annual", "annual")
+VALID_DELIVERIES = ("", "paper_mail", "email")
 DEFAULT_SOURCES = [
     ("Checking", "#2563eb", 1),
     ("Chase Sapphire Reserve", "#4f46e5", 2),
@@ -49,6 +50,7 @@ def init_db():
                 start_month INTEGER NOT NULL DEFAULT 1 CHECK (start_month >= 1 AND start_month <= 12),
                 source_id INTEGER,
                 triggered_by_bill INTEGER NOT NULL DEFAULT 0,
+                bill_delivery TEXT NOT NULL DEFAULT '',
                 notes TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -56,13 +58,17 @@ def init_db():
             );
             """
         )
-        # Safe migration for existing databases created before triggered_by_bill existed
+        # Safe migrations for existing databases
         columns = {
             row["name"] for row in conn.execute("PRAGMA table_info(bills)").fetchall()
         }
         if "triggered_by_bill" not in columns:
             conn.execute(
                 "ALTER TABLE bills ADD COLUMN triggered_by_bill INTEGER NOT NULL DEFAULT 0"
+            )
+        if "bill_delivery" not in columns:
+            conn.execute(
+                "ALTER TABLE bills ADD COLUMN bill_delivery TEXT NOT NULL DEFAULT ''"
             )
 
         # Seed default payment sources only when the table is completely empty
@@ -106,6 +112,7 @@ def serialize_bill(row):
         "source_name": row["source_name"],
         "source_color": row["source_color"],
         "triggered_by_bill": bool(row["triggered_by_bill"]),
+        "bill_delivery": row["bill_delivery"] or "",
         "notes": row["notes"],
         "updated_at": row["updated_at"],
     }
@@ -166,6 +173,10 @@ def validate_bill_payload(data, conn):
 
     triggered_by_bill = 1 if bool(data.get("triggered_by_bill", False)) else 0
 
+    bill_delivery = str(data.get("bill_delivery", "") or "").strip().lower()
+    if bill_delivery not in VALID_DELIVERIES:
+        return None, "Delivery method must be empty, paper_mail, or email."
+
     notes = str(data.get("notes", "")).strip()
     if len(notes) > 500:
         return None, "Notes must be 500 characters or fewer."
@@ -178,6 +189,7 @@ def validate_bill_payload(data, conn):
             "start_month": start_month,
             "source_id": source_id,
             "triggered_by_bill": triggered_by_bill,
+            "bill_delivery": bill_delivery,
             "notes": notes,
         },
         None,
@@ -305,7 +317,7 @@ def list_bills():
         rows = conn.execute(
             """
             SELECT b.id, b.name, b.due_day, b.frequency, b.start_month,
-                   b.source_id, b.triggered_by_bill, b.notes, b.updated_at,
+                   b.source_id, b.triggered_by_bill, b.bill_delivery, b.notes, b.updated_at,
                    s.name AS source_name, s.color AS source_color
             FROM bills b
             LEFT JOIN payment_sources s ON s.id = b.source_id
@@ -324,8 +336,8 @@ def create_bill():
             return jsonify({"error": err}), 400
         cur = conn.execute(
             """
-            INSERT INTO bills (name, due_day, frequency, start_month, source_id, triggered_by_bill, notes)
-            VALUES (:name, :due_day, :frequency, :start_month, :source_id, :triggered_by_bill, :notes)
+            INSERT INTO bills (name, due_day, frequency, start_month, source_id, triggered_by_bill, bill_delivery, notes)
+            VALUES (:name, :due_day, :frequency, :start_month, :source_id, :triggered_by_bill, :bill_delivery, :notes)
             """,
             payload,
         )
@@ -333,7 +345,7 @@ def create_bill():
         row = conn.execute(
             """
             SELECT b.id, b.name, b.due_day, b.frequency, b.start_month,
-                   b.source_id, b.triggered_by_bill, b.notes, b.updated_at,
+                   b.source_id, b.triggered_by_bill, b.bill_delivery, b.notes, b.updated_at,
                    s.name AS source_name, s.color AS source_color
             FROM bills b
             LEFT JOIN payment_sources s ON s.id = b.source_id
@@ -364,6 +376,7 @@ def update_bill(bill_id):
                 start_month = :start_month,
                 source_id = :source_id,
                 triggered_by_bill = :triggered_by_bill,
+                bill_delivery = :bill_delivery,
                 notes = :notes,
                 updated_at = datetime('now')
             WHERE id = :id
@@ -374,7 +387,7 @@ def update_bill(bill_id):
         row = conn.execute(
             """
             SELECT b.id, b.name, b.due_day, b.frequency, b.start_month,
-                   b.source_id, b.triggered_by_bill, b.notes, b.updated_at,
+                   b.source_id, b.triggered_by_bill, b.bill_delivery, b.notes, b.updated_at,
                    s.name AS source_name, s.color AS source_color
             FROM bills b
             LEFT JOIN payment_sources s ON s.id = b.source_id
