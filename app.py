@@ -1,21 +1,13 @@
-import hashlib
-import hmac
 import os
-import secrets
 import sqlite3
 from contextlib import closing
 from datetime import datetime
-from functools import wraps
 
-from flask import Flask, jsonify, make_response, request, send_from_directory
+from flask import Flask, jsonify, request, send_from_directory
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 DATA_DIR = os.environ.get("DATA_DIR", os.path.join(BASE_DIR, "data"))
 DB_PATH = os.path.join(DATA_DIR, "bills.db")
-
-PAIR_TOKEN = os.environ.get("PAIR_TOKEN", "").strip()
-COOKIE_NAME = "bill_tracker_device"
-COOKIE_MAX_AGE = 60 * 60 * 24 * 365 * 5  # 5 years
 
 VALID_FREQUENCIES = ("monthly", "quarterly", "semi_annual", "annual")
 DEFAULT_SOURCES = [
@@ -56,6 +48,7 @@ def init_db():
                 frequency TEXT NOT NULL CHECK (frequency IN ('monthly', 'quarterly', 'semi_annual', 'annual')),
                 start_month INTEGER NOT NULL DEFAULT 1 CHECK (start_month >= 1 AND start_month <= 12),
                 source_id INTEGER,
+                triggered_by_bill INTEGER NOT NULL DEFAULT 0,
                 notes TEXT NOT NULL DEFAULT '',
                 created_at TEXT NOT NULL DEFAULT (datetime('now')),
                 updated_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -63,6 +56,15 @@ def init_db():
             );
             """
         )
+        # Safe migration for existing databases created before triggered_by_bill existed
+        columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(bills)").fetchall()
+        }
+        if "triggered_by_bill" not in columns:
+            conn.execute(
+                "ALTER TABLE bills ADD COLUMN triggered_by_bill INTEGER NOT NULL DEFAULT 0"
+            )
+
         # Seed default payment sources only when the table is completely empty
         count = conn.execute("SELECT COUNT(*) FROM payment_sources").fetchone()[0]
         if count == 0:
@@ -71,82 +73,6 @@ def init_db():
                 DEFAULT_SOURCES,
             )
         conn.commit()
-
-
-def expected_cookie_value():
-    if not PAIR_TOKEN:
-        return ""
-    return hmac.new(
-        PAIR_TOKEN.encode("utf-8"),
-        b"bill-tracker-paired-device-v1",
-        hashlib.sha256,
-    ).hexdigest()
-
-
-def is_https_request():
-    proto = request.headers.get("X-Forwarded-Proto", "").split(",")[0].strip().lower()
-    if proto:
-        return proto == "https"
-    return request.is_secure
-
-
-def is_device_paired():
-    if not PAIR_TOKEN:
-        return True
-    token = request.cookies.get(COOKIE_NAME, "")
-    if not token:
-        return False
-    return secrets.compare_digest(token, expected_cookie_value())
-
-
-def unauthorized_response():
-    if request.path.startswith("/api/"):
-        return jsonify({"error": "Device not paired. Open your one-time pairing link first."}), 403
-    html = """<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Device Not Paired</title>
-  <style>
-    :root { color-scheme: light dark; font-family: system-ui, -apple-system, sans-serif; }
-    body {
-      margin: 0; min-height: 100vh; display: grid; place-items: center;
-      padding: 24px; background: #f8fafc; color: #0f172a;
-    }
-    @media (prefers-color-scheme: dark) {
-      body { background: #0f172a; color: #e2e8f0; }
-      .card { background: #1e293b !important; border-color: #334155 !important; }
-    }
-    .card {
-      max-width: 420px; width: 100%; background: #fff; border: 1px solid #e2e8f0;
-      border-radius: 16px; padding: 28px; box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
-      text-align: center;
-    }
-    h1 { font-size: 1.25rem; margin: 0 0 8px; }
-    p { font-size: 0.95rem; line-height: 1.5; margin: 0; opacity: 0.8; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h1>Device Not Paired</h1>
-    <p>This bill schedule is only available on paired household devices. Open your one-time pairing link once in this browser to get access.</p>
-  </div>
-</body>
-</html>"""
-    resp = make_response(html, 403)
-    resp.headers["Content-Type"] = "text/html; charset=utf-8"
-    return resp
-
-
-def require_paired(view_func):
-    @wraps(view_func)
-    def wrapped(*args, **kwargs):
-        if not is_device_paired():
-            return unauthorized_response()
-        return view_func(*args, **kwargs)
-
-    return wrapped
 
 
 def is_due_in_month(frequency, start_month, month):
@@ -169,7 +95,6 @@ def due_months_for(frequency, start_month):
 def serialize_bill(row):
     freq = row["frequency"]
     start_m = row["start_month"]
-    current_month = datetime.now().month
     return {
         "id": row["id"],
         "name": row["name"],
@@ -177,10 +102,10 @@ def serialize_bill(row):
         "frequency": freq,
         "start_month": start_m,
         "due_months": due_months_for(freq, start_m),
-        "is_this_month": is_due_in_month(freq, start_m, current_month),
         "source_id": row["source_id"],
         "source_name": row["source_name"],
         "source_color": row["source_color"],
+        "triggered_by_bill": bool(row["triggered_by_bill"]),
         "notes": row["notes"],
         "updated_at": row["updated_at"],
     }
@@ -239,6 +164,8 @@ def validate_bill_payload(data, conn):
         if not exists:
             return None, "Selected payment source was not found."
 
+    triggered_by_bill = 1 if bool(data.get("triggered_by_bill", False)) else 0
+
     notes = str(data.get("notes", "")).strip()
     if len(notes) > 500:
         return None, "Notes must be 500 characters or fewer."
@@ -250,6 +177,7 @@ def validate_bill_payload(data, conn):
             "frequency": frequency,
             "start_month": start_month,
             "source_id": source_id,
+            "triggered_by_bill": triggered_by_bill,
             "notes": notes,
         },
         None,
@@ -261,51 +189,23 @@ def health():
     return jsonify({"status": "ok"})
 
 
-@app.route("/pair/<token>")
-def pair_device(token):
-    if not PAIR_TOKEN:
-        resp = make_response("", 302)
-        resp.headers["Location"] = "/"
-        return resp
-
-    if not secrets.compare_digest(token.strip(), PAIR_TOKEN):
-        return unauthorized_response()
-
-    resp = make_response("", 302)
-    resp.headers["Location"] = "/"
-    resp.set_cookie(
-        COOKIE_NAME,
-        expected_cookie_value(),
-        max_age=COOKIE_MAX_AGE,
-        httponly=True,
-        samesite="Lax",
-        secure=is_https_request(),
-        path="/",
-    )
-    return resp
-
-
 @app.route("/")
-@require_paired
 def index():
     return send_from_directory(app.static_folder, "index.html")
 
 
 @app.route("/api/meta")
-@require_paired
 def get_meta():
     now = datetime.now()
     return jsonify(
         {
             "current_month": now.month,
             "current_year": now.year,
-            "pairing_enabled": bool(PAIR_TOKEN),
         }
     )
 
 
 @app.route("/api/sources", methods=["GET"])
-@require_paired
 def list_sources():
     with closing(get_db()) as conn:
         rows = conn.execute(
@@ -322,7 +222,6 @@ def list_sources():
 
 
 @app.route("/api/sources", methods=["POST"])
-@require_paired
 def create_source():
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
@@ -353,7 +252,6 @@ def create_source():
 
 
 @app.route("/api/sources/<int:source_id>", methods=["PUT"])
-@require_paired
 def update_source(source_id):
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
@@ -392,7 +290,6 @@ def update_source(source_id):
 
 
 @app.route("/api/sources/<int:source_id>", methods=["DELETE"])
-@require_paired
 def delete_source(source_id):
     with closing(get_db()) as conn:
         cur = conn.execute("DELETE FROM payment_sources WHERE id = ?", (source_id,))
@@ -403,13 +300,12 @@ def delete_source(source_id):
 
 
 @app.route("/api/bills", methods=["GET"])
-@require_paired
 def list_bills():
     with closing(get_db()) as conn:
         rows = conn.execute(
             """
             SELECT b.id, b.name, b.due_day, b.frequency, b.start_month,
-                   b.source_id, b.notes, b.updated_at,
+                   b.source_id, b.triggered_by_bill, b.notes, b.updated_at,
                    s.name AS source_name, s.color AS source_color
             FROM bills b
             LEFT JOIN payment_sources s ON s.id = b.source_id
@@ -420,7 +316,6 @@ def list_bills():
 
 
 @app.route("/api/bills", methods=["POST"])
-@require_paired
 def create_bill():
     data = request.get_json(silent=True)
     with closing(get_db()) as conn:
@@ -429,8 +324,8 @@ def create_bill():
             return jsonify({"error": err}), 400
         cur = conn.execute(
             """
-            INSERT INTO bills (name, due_day, frequency, start_month, source_id, notes)
-            VALUES (:name, :due_day, :frequency, :start_month, :source_id, :notes)
+            INSERT INTO bills (name, due_day, frequency, start_month, source_id, triggered_by_bill, notes)
+            VALUES (:name, :due_day, :frequency, :start_month, :source_id, :triggered_by_bill, :notes)
             """,
             payload,
         )
@@ -438,7 +333,7 @@ def create_bill():
         row = conn.execute(
             """
             SELECT b.id, b.name, b.due_day, b.frequency, b.start_month,
-                   b.source_id, b.notes, b.updated_at,
+                   b.source_id, b.triggered_by_bill, b.notes, b.updated_at,
                    s.name AS source_name, s.color AS source_color
             FROM bills b
             LEFT JOIN payment_sources s ON s.id = b.source_id
@@ -450,7 +345,6 @@ def create_bill():
 
 
 @app.route("/api/bills/<int:bill_id>", methods=["PUT"])
-@require_paired
 def update_bill(bill_id):
     data = request.get_json(silent=True)
     with closing(get_db()) as conn:
@@ -469,6 +363,7 @@ def update_bill(bill_id):
                 frequency = :frequency,
                 start_month = :start_month,
                 source_id = :source_id,
+                triggered_by_bill = :triggered_by_bill,
                 notes = :notes,
                 updated_at = datetime('now')
             WHERE id = :id
@@ -479,7 +374,7 @@ def update_bill(bill_id):
         row = conn.execute(
             """
             SELECT b.id, b.name, b.due_day, b.frequency, b.start_month,
-                   b.source_id, b.notes, b.updated_at,
+                   b.source_id, b.triggered_by_bill, b.notes, b.updated_at,
                    s.name AS source_name, s.color AS source_color
             FROM bills b
             LEFT JOIN payment_sources s ON s.id = b.source_id
@@ -491,7 +386,6 @@ def update_bill(bill_id):
 
 
 @app.route("/api/bills/<int:bill_id>", methods=["DELETE"])
-@require_paired
 def delete_bill(bill_id):
     with closing(get_db()) as conn:
         cur = conn.execute("DELETE FROM bills WHERE id = ?", (bill_id,))

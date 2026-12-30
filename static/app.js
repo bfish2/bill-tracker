@@ -19,9 +19,8 @@
     sources: [],
     currentMonth: new Date().getMonth() + 1,
     search: "",
-    scope: "all", // 'all' | 'this_month'
     frequency: "all", // 'all' | 'monthly' | 'quarterly' | 'semi_annual' | 'annual'
-    sourceId: "all", // 'all' | number | 'none'
+    sourceId: "all", // 'all' | number
     toastTimer: null,
   };
 
@@ -56,6 +55,7 @@
     billStartMonth: document.getElementById("billStartMonth"),
     startMonthHint: document.getElementById("startMonthHint"),
     billSource: document.getElementById("billSource"),
+    billTriggeredByBill: document.getElementById("billTriggeredByBill"),
     billNotes: document.getElementById("billNotes"),
     deleteBillBtn: document.getElementById("deleteBillBtn"),
     sourcesModalBackdrop: document.getElementById("sourcesModalBackdrop"),
@@ -195,10 +195,8 @@
 
   /* Rendering */
   function renderFilters() {
-    const thisMonthShort = MONTH_SHORT[state.currentMonth - 1];
     const scheduleChips = [
-      { key: "all", label: "All", active: state.scope === "all" && state.frequency === "all", onClick: () => { state.scope = "all"; state.frequency = "all"; } },
-      { key: "this_month", label: `This Month (${thisMonthShort})`, active: state.scope === "this_month", onClick: () => { state.scope = state.scope === "this_month" ? "all" : "this_month"; } },
+      { key: "all", label: "All", active: state.frequency === "all", onClick: () => { state.frequency = "all"; } },
       { key: "monthly", label: "Monthly", active: state.frequency === "monthly", onClick: () => { state.frequency = state.frequency === "monthly" ? "all" : "monthly"; } },
       { key: "quarterly", label: "Quarterly", active: state.frequency === "quarterly", onClick: () => { state.frequency = state.frequency === "quarterly" ? "all" : "quarterly"; } },
       { key: "semi_annual", label: "Semi-Annual", active: state.frequency === "semi_annual", onClick: () => { state.frequency = state.frequency === "semi_annual" ? "all" : "semi_annual"; } },
@@ -247,7 +245,6 @@
   function hasActiveFilters() {
     return (
       state.search.trim() !== "" ||
-      state.scope !== "all" ||
       state.frequency !== "all" ||
       state.sourceId !== "all"
     );
@@ -256,11 +253,11 @@
   function getFilteredBills() {
     const q = state.search.trim().toLowerCase();
     return state.bills.filter((bill) => {
-      if (state.scope === "this_month" && !bill.is_this_month) return false;
       if (state.frequency !== "all" && bill.frequency !== state.frequency) return false;
       if (state.sourceId !== "all" && bill.source_id !== state.sourceId) return false;
       if (q) {
-        const hay = `${bill.name} ${bill.source_name || ""} ${bill.notes || ""} ${FREQ_LABELS[bill.frequency]}`.toLowerCase();
+        const triggeredText = bill.triggered_by_bill ? "triggered by bill arriving" : "";
+        const hay = `${bill.name} ${bill.source_name || ""} ${bill.notes || ""} ${FREQ_LABELS[bill.frequency]} ${triggeredText}`.toLowerCase();
         if (!hay.includes(q)) return false;
       }
       return true;
@@ -304,7 +301,6 @@
         const color = bill.source_color || "#64748b";
         const sourceLabel = bill.source_name || "No source";
         const badgeStyle = `color:${escapeHtml(color)};background:${hexToRgba(color, 0.11)};border-color:${hexToRgba(color, 0.24)};`;
-        const showThisMonth = bill.frequency !== "monthly" && bill.is_this_month;
         return `
           <button type="button" class="bill-card" data-bill-id="${bill.id}">
             <div class="day-badge">
@@ -314,7 +310,7 @@
             <div class="bill-main">
               <div class="bill-title-row">
                 <span class="bill-name">${escapeHtml(bill.name)}</span>
-                ${showThisMonth ? `<span class="this-month-pill">Due ${escapeHtml(MONTH_SHORT[state.currentMonth - 1])}</span>` : ""}
+                ${bill.triggered_by_bill ? `<span class="this-month-pill">Triggered by bill arriving</span>` : ""}
               </div>
               <div class="bill-schedule">${escapeHtml(formatSchedule(bill))}</div>
               ${bill.notes ? `<div class="bill-notes">${escapeHtml(bill.notes)}</div>` : ""}
@@ -365,6 +361,7 @@
       el.billFrequency.value = bill.frequency;
       el.billStartMonth.value = String(bill.start_month || 1);
       populateSourceSelect(bill.source_id);
+      el.billTriggeredByBill.checked = Boolean(bill.triggered_by_bill);
       el.billNotes.value = bill.notes || "";
       el.deleteBillBtn.hidden = false;
     } else {
@@ -375,6 +372,7 @@
       el.billFrequency.value = "monthly";
       el.billStartMonth.value = String(state.currentMonth);
       populateSourceSelect(state.sources[0]?.id ?? "");
+      el.billTriggeredByBill.checked = false;
       el.billNotes.value = "";
       el.deleteBillBtn.hidden = true;
     }
@@ -482,13 +480,7 @@
     initTheme();
     populateStartMonthOptions();
 
-    try {
-      const meta = await api("/api/meta");
-      state.currentMonth = meta.current_month;
-      el.currentMonthLabel.textContent = `Recurring schedule · ${MONTH_NAMES[meta.current_month - 1]} ${meta.current_year}`;
-    } catch {
-      el.currentMonthLabel.textContent = `Recurring schedule · ${MONTH_NAMES[state.currentMonth - 1]}`;
-    }
+    el.currentMonthLabel.textContent = "Recurring payment schedule";
 
     await loadData();
 
@@ -515,7 +507,6 @@
 
     el.resetFiltersBtn.addEventListener("click", () => {
       state.search = "";
-      state.scope = "all";
       state.frequency = "all";
       state.sourceId = "all";
       el.searchInput.value = "";
@@ -533,6 +524,7 @@
         frequency: el.billFrequency.value,
         start_month: Number(el.billStartMonth.value || 1),
         source_id: el.billSource.value ? Number(el.billSource.value) : null,
+        triggered_by_bill: el.billTriggeredByBill.checked,
         notes: el.billNotes.value.trim(),
       };
       try {
